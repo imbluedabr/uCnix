@@ -1,4 +1,3 @@
-#include "uapi/sys/types.h"
 #include <kernel/device.h>
 #include <kernel/majors.h>
 #include <kernel/interrupt.h>
@@ -7,6 +6,7 @@
 #include <lib/kmalloc.h>
 #include <stdint.h>
 #include <uapi/sys/gpio.h>
+#include <uapi/sys/fbdev.h>
 #include <uapi/sys/errno.h>
 
 struct device_driver  hub75_driver = {
@@ -16,7 +16,6 @@ struct device_driver  hub75_driver = {
 };
 
 static const struct dev_ops hub75_ops = {
-	.write = hub75_write,
 	.ioctl = hub75_ioctl
 };
 
@@ -45,43 +44,65 @@ struct device* hub75_probe(struct bus_device* parent, const void* descriptor)
 #define RGB1(X) ((X & 0x7) << 8)
 #define RGB2(X) ((X & 0x7) << 11)
 
-ssize_t hub75_write(struct file* f, const void* buff, size_t count)
+static inline void draw(struct hub75_device* dev, const void* buff)
 {
-	struct hub75_device* dev = (struct hub75_device*) f->i->devfs.dev;
 	struct bus_device* bus = dev->base.parent;
-	const uint8_t* framebuffer = (const uint8_t*) buff; //uint8_t framebuffer[y][x/8] monochrome fb
+	const uint8_t* framebuffer = (const uint8_t*) buff; //uint8_t framebuffer[y*3][x/8] 3 bitplanes for red, green and blue
 	
+	const uint8_t stride = dev->x_size/8;
+	const uint16_t planeSize = stride*dev->y_size;
+
+
 	int irq = disable_interrupts();
 	
 	for (int k = 0; k < dev->scan_size; k++) {
 
 		bus->bus_ops->gpio_range_write(bus, PIN_OE | ADDR_MASK, PIN_OE | k);
 		
-		for (int i = 0; i < dev->x_size; i++) { //only writing the upper half of the screen since i have not wired RGB2 yet
-			uint16_t index1 = k*(dev->x_size/8) + (i/8); //upper half of the screen
-			uint16_t index2 = (k+dev->scan_size)*(dev->x_size/8) + (i/8); //lower half of the screen
-			uint8_t bits1 = framebuffer[index1];
-			uint8_t bits2 = framebuffer[index2];
-			bus->bus_ops->gpio_range_write(bus, PIN_CLK | RGB1(0x7), PIN_CLK | RGB1(!!(bits1 & (1 << (i & 0x7)))));
-			bus->bus_ops->gpio_range_write(bus, PIN_CLK, 0);
-		}
+		for (int i_hi = 0; i_hi < stride; i_hi++) {
+			uint16_t index1 = k*stride + i_hi; //upper half of the screen
+			uint16_t index2 = (k+dev->scan_size)*stride + i_hi; //lower half of the screen
+			uint8_t rbits1 = framebuffer[index1];
+			uint8_t gbits1 = framebuffer[index1 + planeSize];
+			uint8_t bbits1 = framebuffer[index1 + planeSize*2];
+			uint8_t rbits2 = framebuffer[index2];
+			uint8_t gbits2 = framebuffer[index2 + planeSize];
+			uint8_t bbits2 = framebuffer[index2 + planeSize*2];
 
+			for (int i_lo = 0; i_lo < 8; i_lo++) {
+				uint8_t bitmask = 1 << i_lo;
+				uint8_t rgb1 = (!!(rbits1 & bitmask)) | (!!(gbits1 & bitmask) << 1) | (!!(bbits1 & bitmask) << 2);
+				uint8_t rgb2 = (!!(rbits2 & bitmask)) | (!!(gbits2 & bitmask) << 1) | (!!(bbits2 & bitmask) << 2);
+				bus->bus_ops->gpio_range_write(bus, PIN_CLK | RGB1(0x7) | RGB2(0x7), PIN_CLK | RGB1(rgb1) | RGB2(rgb2));
+				bus->bus_ops->gpio_range_write(bus, PIN_CLK, 0);
+			}
+		}
 		bus->bus_ops->gpio_range_write(bus, PIN_LAT, PIN_LAT);
 		bus->bus_ops->gpio_range_write(bus, PIN_LAT, 0);
 
 		bus->bus_ops->gpio_range_write(bus, PIN_OE, 0);
 
-		for (volatile int i = 0; i < 1000; i++);
+		for (volatile int i = 0; i < 500; i++);
 	}
 	
 	enable_interrupts(irq);
-
-
-	return dev->y_size;
 }
 
 int hub75_ioctl(struct file* f, int cmd, void* arg)
 {
-	return -ENOSYS;
+	struct hub75_device* dev = (struct hub75_device*) f->i->devfs.dev;
+
+	if (cmd == IOCTL_FBDEV_DRAW) {
+		draw(dev, arg);
+	} else if (cmd == IOCTL_FBDEV_INFO) {
+		struct fbdev_info* info = arg;
+		info->width = dev->x_size;
+		info->height = dev->y_size;
+		info->stride = dev->x_size/8;
+		info->type = FBDEV_RGB111;
+	} else {
+		return -ENOSYS;
+	}
+	return 0;
 }
 
