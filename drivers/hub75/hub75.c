@@ -24,7 +24,7 @@ void hub75_init()
 	register_driver(HUB75_MAJOR, &hub75_driver);
 }
 
-struct device* hub75_probe(struct bus_device* parent, const void* descriptor)
+__attribute__((optimize("O3"))) struct device* hub75_probe(struct bus_device* parent, const void* descriptor)
 {
 	struct hub75_device* dev = (struct hub75_device*) kzalloc(sizeof(struct hub75_device));
 	dev->base.ops = (struct dev_ops*) &hub75_ops;
@@ -100,6 +100,10 @@ int hub75_ioctl(struct file* f, int cmd, void* arg)
 		info->height = dev->y_size;
 		info->stride = dev->x_size/8;
 		info->type = FBDEV_RGB111;
+	} else if (cmd == IOCTL_FBDEV_SETMODE) {
+		struct fbdev_mode* mode = arg;
+		dev->x_size = mode->width;
+		dev->y_size = mode->height;
 	} else {
 		return -ENOSYS;
 	}
